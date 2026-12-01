@@ -9,7 +9,6 @@ import com.example.lfcapp.network.api.ApiService
 import com.example.lfcapp.network.dto.ImageProcessingRequest
 import com.example.lfcapp.network.handler.NetworkResult
 import com.example.lfcapp.network.handler.safeApiCall
-import java.util.UUID
 import javax.inject.Inject
 
 /**
@@ -27,11 +26,11 @@ class ImageProcessingRepositoryImpl @Inject constructor(
             UnitId = request.UnitId,
             PrinterName = request.PrinterName,
             UserData = request.UserData,
-            MessageId = UUID.randomUUID().toString(),
+            MessageId = request.MessageId,
             Image = request.Image
         )
 
-        Log.d("ImageProcessingRepository", "processImage: dto=$dto")
+        Log.d(TAG, "processImage: messageId=${dto.MessageId}, imageChars=${dto.Image.length}")
 
         return when (val result = safeApiCall { apiService.processImage(dto) }) {
             is NetworkResult.Success -> {
@@ -52,5 +51,9 @@ class ImageProcessingRepositoryImpl @Inject constructor(
             is NetworkResult.NetworkError -> DomainResult.Failure(result.message, result.cause)
             is NetworkResult.UnknownError -> DomainResult.Failure(result.message, result.cause)
         }
+    }
+
+    private companion object {
+        const val TAG = "ImageProcessingRepository"
     }
 }

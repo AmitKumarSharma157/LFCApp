@@ -3,11 +3,14 @@ package com.example.lfcapp.presentation.imageupload
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.compose.foundation.Image
@@ -15,19 +18,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -41,7 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -50,6 +56,9 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.lfcapp.camera.CameraPreview
+import com.example.lfcapp.camera.LabelGuide
+import com.example.lfcapp.camera.LabelGuideOverlay
+import com.example.lfcapp.camera.PixelRect
 import com.example.lfcapp.ui.theme.LFCAppTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
@@ -64,9 +73,13 @@ fun ImageUploadScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val capturedPhoto by viewModel.capturedPhoto.collectAsStateWithLifecycle()
 
-    // The camera is only opened on demand, so it isn't streaming while the user fills in the form.
+    // The camera is only opened on demand, so it isn't streaming while a result is shown.
     var isCameraOpen by rememberSaveable { mutableStateOf(false) }
     var isCapturing by remember { mutableStateOf(false) }
+    var autoFlash by rememberSaveable { mutableStateOf(false) }
+    val hasFlash = remember(context) {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH)
+    }
     var permissionDenied by rememberSaveable { mutableStateOf(false) }
     var hasCameraPermission by remember { mutableStateOf(context.hasCameraPermission()) }
 
@@ -92,6 +105,18 @@ fun ImageUploadScreen(
     val cameraController = remember {
         LifecycleCameraController(context).apply {
             setEnabledUseCases(CameraController.IMAGE_CAPTURE)
+            // Sharper frames (better noise reduction/sharpening) matter more for OCR than shutter lag.
+            imageCaptureMode = ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+            isTapToFocusEnabled = true
+            // Leave enough sensor pixels for the guide crop without requesting a 48+ MP bitmap.
+            imageCaptureResolutionSelector = ResolutionSelector.Builder()
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(4000, 3000),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
+                    )
+                )
+                .build()
         }
     }
     DisposableEffect(lifecycleOwner, hasCameraPermission, isCameraOpen) {
@@ -101,13 +126,22 @@ fun ImageUploadScreen(
 
     fun takePhoto() {
         isCapturing = true
+        cameraController.imageCaptureFlashMode =
+            if (hasFlash && autoFlash) ImageCapture.FLASH_MODE_AUTO else ImageCapture.FLASH_MODE_OFF
         val mainExecutor = ContextCompat.getMainExecutor(context)
         cameraController.takePicture(
             // Decoding the captured JPEG into a Bitmap is too slow for the main thread.
             Dispatchers.Default.asExecutor(),
             object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(image: ImageProxy) {
-                    image.use { viewModel.onPhotoCaptured(it.toBitmap(), it.imageInfo.rotationDegrees) }
+                    image.use {
+                        val crop = it.cropRect
+                        viewModel.onPhotoCaptured(
+                            frame = it.toBitmap(),
+                            rotationDegrees = it.imageInfo.rotationDegrees,
+                            sensorCrop = PixelRect(crop.left, crop.top, crop.right, crop.bottom),
+                        )
+                    }
                     mainExecutor.execute {
                         isCapturing = false
                         isCameraOpen = false
@@ -127,18 +161,33 @@ fun ImageUploadScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         val photoArea = Modifier
             .fillMaxWidth()
-            .aspectRatio(3f / 4f)
+            .aspectRatio(LabelGuide.PREVIEW_ASPECT_RATIO)
         val photo = capturedPhoto
         when {
             isCameraOpen && hasCameraPermission -> {
-                CameraPreview(controller = cameraController, modifier = photoArea)
+                Box(modifier = photoArea) {
+                    CameraPreview(controller = cameraController, modifier = Modifier.fillMaxSize())
+                    LabelGuideOverlay(modifier = Modifier.fillMaxSize())
+                }
+                Text(
+                    text = "Fit the label name and full number inside the guide with a small margin. " +
+                        "Tap the text to focus and hold steady. Light shiny labels from the side.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (hasFlash) {
+                    FilterChip(
+                        selected = autoFlash,
+                        onClick = { autoFlash = !autoFlash },
+                        enabled = !isCapturing,
+                        label = { Text("Auto flash: ${if (autoFlash) "on" else "off"}") },
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Left enabled while capturing: closing the camera fails a stuck capture via onError.
                     OutlinedButton(
@@ -158,7 +207,7 @@ fun ImageUploadScreen(
                 Image(
                     bitmap = imageBitmap,
                     contentDescription = "Captured photo",
-                    contentScale = ContentScale.Crop,
+                    contentScale = ContentScale.Fit,
                     modifier = photoArea,
                 )
                 OutlinedButton(
@@ -178,7 +227,12 @@ fun ImageUploadScreen(
             )
         }
 
-        ImageUploadStatus(uiState)
+        if (!isCameraOpen) {
+            ImageUploadResult(
+                uiState = uiState,
+                onRetry = viewModel::uploadCapturedPhoto.takeIf { photo != null },
+            )
+        }
     }
 }
 
@@ -210,20 +264,69 @@ private fun NoPhotoPlaceholder(
     }
 }
 
+/** Shows the upload progress and the server response for the captured photo. */
 @Composable
-fun ImageUploadStatus(uiState: ImageUploadUiState, modifier: Modifier = Modifier) {
-    val text = when (uiState) {
-        ImageUploadUiState.Idle -> "Take a photo and fill in the details, then upload."
-        ImageUploadUiState.Loading -> "Uploading…"
-        is ImageUploadUiState.Success -> "Status: ${uiState.status}, Parsed ID: ${uiState.parsedId}"
-        is ImageUploadUiState.Error -> "Error: ${uiState.message}"
+fun ImageUploadResult(
+    uiState: ImageUploadUiState,
+    onRetry: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    when (uiState) {
+        ImageUploadUiState.Idle -> Text(
+            text = "Take a photo of the label. It is uploaded automatically.",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = modifier,
+        )
+
+        ImageUploadUiState.Loading -> Row(
+            modifier = modifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 3.dp)
+            Text("Uploading and reading the label…")
+        }
+
+        is ImageUploadUiState.Success -> Card(modifier = modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Result", style = MaterialTheme.typography.titleMedium)
+                ResultRow(label = "Status", value = uiState.status)
+                ResultRow(label = "Parsed ID", value = uiState.parsedId.ifBlank { "Not found" })
+            }
+        }
+
+        is ImageUploadUiState.Error -> Card(
+            modifier = modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Upload failed", style = MaterialTheme.typography.titleMedium)
+                Text(uiState.message, style = MaterialTheme.typography.bodyMedium)
+                if (uiState.canRetry && onRetry != null) {
+                    Button(onClick = onRetry) { Text("Retry") }
+                }
+            }
+        }
     }
-    val color = if (uiState is ImageUploadUiState.Error) {
-        MaterialTheme.colorScheme.error
-    } else {
-        MaterialTheme.colorScheme.onSurface
+}
+
+@Composable
+private fun ResultRow(label: String, value: String) {
+    Column {
+        Text(label, style = MaterialTheme.typography.labelMedium)
+        SelectionContainer {
+            Text(value, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+        }
     }
-    Text(text = text, color = color, modifier = modifier)
 }
 
 private fun Context.hasCameraPermission(): Boolean =
@@ -232,8 +335,11 @@ private fun Context.hasCameraPermission(): Boolean =
 
 @Preview(showBackground = true)
 @Composable
-private fun ImageUploadStatusPreview() {
+private fun ImageUploadResultPreview() {
     LFCAppTheme {
-        ImageUploadStatus(ImageUploadUiState.Success(status = "OK", parsedId = "12345"))
+        ImageUploadResult(
+            uiState = ImageUploadUiState.Success(status = "OK", parsedId = "12345"),
+            onRetry = null,
+        )
     }
 }
