@@ -7,6 +7,6 @@ package com.example.lfcapp.presentation.imageupload
 sealed interface ImageUploadUiState {
     data object Idle : ImageUploadUiState
     data object Loading : ImageUploadUiState
-    data class Success(val status: String?, val parsedId: String?) : ImageUploadUiState
-    data class Error(val message: String) : ImageUploadUiState
+    data class Success(val status: String, val parsedId: String) : ImageUploadUiState
+    data class Error(val message: String, val canRetry: Boolean = true) : ImageUploadUiState
 }

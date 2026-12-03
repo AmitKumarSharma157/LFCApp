@@ -4,7 +4,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
@@ -21,13 +20,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             LFCAppTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    ImageUploadScreen(
-                        // consumeWindowInsets stops the screen's imePadding from
-                        // re-adding the navigation-bar inset Scaffold already applied.
-                        modifier = Modifier
-                            .padding(innerPadding)
-                            .consumeWindowInsets(innerPadding)
-                    )
+                    ImageUploadScreen(modifier = Modifier.padding(innerPadding))
                 }
             }
         }
